@@ -13,8 +13,9 @@ struct vf_select_in {
 	const char *copy_scene;    /* uuid of the identified copy's scene */
 	const char *program_scene; /* uuid */
 	const char *anim_from, *anim_to;
-	float anim_t; /* eased progress 0..1; < 0 when no animation runs */
-	bool source_in_program;
+	float anim_t;           /* eased progress 0..1; < 0 when no animation runs */
+	bool source_in_program; /* a visible copy, for scene-switch animation */
+	bool program_has_copy;  /* keep its profile when the visibility transition is drawing a hidden copy */
 	bool transition_active; /* the OBS transition of the last switch still runs (it may outlast the animation) */
 };
 

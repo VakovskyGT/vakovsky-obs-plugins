@@ -49,6 +49,22 @@ void vf_params_default(struct vf_params *p)
 	p->edge = 50.0f;
 	for (int i = 0; i < 4; i++)
 		p->edge_side[i] = 50.0f;
+	p->garland = (struct vf_garland){
+		.density = 1.0f,
+		.size = 1.0f,
+		.spread = 6.0f,
+		.wire_width = 2.0f,
+		.opacity = 1.0f,
+		.glow = 0.65f,
+		.twinkle = 0.25f,
+		.twinkle_frequency = 1.0f,
+		.twinkle_speed = 1.0f,
+		.wire = {0.016f, 0.040f, 0.021f, 1.0f},
+		.bulbs = {{1.0f, 0.025f, 0.055f, 1.0f},
+			  {0.04f, 0.83f, 0.25f, 1.0f},
+			  {1.0f, 0.58f, 0.05f, 1.0f},
+			  {0.045f, 0.41f, 1.0f, 1.0f}},
+	};
 }
 
 void vf_params_copy_group(struct vf_params *dst, const struct vf_params *src, enum vf_group g)
@@ -92,6 +108,9 @@ void vf_params_copy_group(struct vf_params *dst, const struct vf_params *src, en
 		dst->zoom = src->zoom;
 		dst->content_x = src->content_x;
 		dst->content_y = src->content_y;
+		break;
+	case VF_GROUP_GARLAND:
+		dst->garland = src->garland;
 		break;
 	case VF_GROUP_EDGE:
 		dst->edge_on = src->edge_on;
@@ -177,6 +196,24 @@ static void lerp_stroke(const struct vf_stroke *a, const struct vf_stroke *b, fl
 	o->angle_deg = lerp_angle(a->angle_deg, b->angle_deg, t);
 }
 
+static void lerp_garland(const struct vf_garland *a, const struct vf_garland *b, float t, struct vf_garland *out)
+{
+	const struct vf_garland *ga = a->on ? a : b, *gb = b->on ? b : a;
+	out->on = a->on || b->on;
+	out->opacity = lerpf(a->on ? a->opacity : 0.0f, b->on ? b->opacity : 0.0f, t);
+	out->density = lerpf(ga->density, gb->density, t);
+	out->size = lerpf(ga->size, gb->size, t);
+	out->spread = lerpf(ga->spread, gb->spread, t);
+	out->wire_width = lerpf(ga->wire_width, gb->wire_width, t);
+	out->glow = lerpf(ga->glow, gb->glow, t);
+	out->twinkle = lerpf(ga->twinkle, gb->twinkle, t);
+	out->twinkle_frequency = lerpf(ga->twinkle_frequency, gb->twinkle_frequency, t);
+	out->twinkle_speed = lerpf(ga->twinkle_speed, gb->twinkle_speed, t);
+	out->wire = lerp_color(ga->wire, gb->wire, t);
+	for (int i = 0; i < VF_GARLAND_COLORS; i++)
+		out->bulbs[i] = lerp_color(ga->bulbs[i], gb->bulbs[i], t);
+}
+
 void vf_params_lerp(const struct vf_params *a, const struct vf_params *b, float t, struct vf_params *out)
 {
 	float ra[4], rb[4], ea[4], eb[4];
@@ -248,6 +285,7 @@ void vf_params_lerp(const struct vf_params *a, const struct vf_params *b, float 
 	for (int i = 0; i < 4; i++)
 		o.edge_side[i] = lerpf(ea[i], eb[i], t);
 
+	lerp_garland(&a->garland, &b->garland, t, &o.garland);
 	*out = o;
 }
 
@@ -336,6 +374,37 @@ void vf_params_radii(const struct vf_params *p, float out[4])
 		out[i] = p->per_corner ? p->corner[i] : p->radius;
 }
 
+float vf_garland_path(float half_w, float half_h, const float radii[4], float starts[4])
+{
+	const float limit = fmaxf(0.0f, fminf(half_w, half_h));
+	const float sides[4] = {2.0f * half_w, 2.0f * half_h, 2.0f * half_w, 2.0f * half_h};
+	float r[4];
+	for (int i = 0; i < 4; i++)
+		r[i] = fminf(fmaxf(radii[i], 0.0f), limit);
+	float span = 0.0f;
+	for (int i = 0; i < 4; i++) {
+		starts[i] = span;
+		span += (float)(VF_PI / 2.0) * r[i] + sides[i] - r[i] - r[(i + 1) % 4];
+	}
+	return span;
+}
+
+float vf_garland_count(float perimeter, float density)
+{
+	/* A frame with a 1920 px perimeter has the reference 32 bulbs at 100%. */
+	return fmaxf(VF_GARLAND_COLORS, perimeter / 60.0f * density);
+}
+
+float vf_garland_extent(const struct vf_garland *g)
+{
+	if (!g->on || g->opacity <= 0.0f)
+		return 0.0f;
+	/* Bound the tapered ellipse, including its tilt and the expanded halo axes. */
+	const float length = VF_GARLAND_BULB_LENGTH * g->size, width = VF_GARLAND_BULB_WIDTH * g->size;
+	const float bulb = 0.59f * length + fmaxf(0.41f * length, 0.525f * width);
+	return g->spread + fmaxf(g->wire_width * 0.5f, bulb + width * g->glow) + 1.0f;
+}
+
 float vf_params_outer_extent(const struct vf_params *p)
 {
 	/* the outer border fades out over softness/2 past its width (softness below 1 counts as 1 in frame.effect) */
@@ -344,7 +413,7 @@ float vf_params_outer_extent(const struct vf_params *p)
 		float s = p->shadow_blur + fmaxf(fabsf(p->shadow_x), fabsf(p->shadow_y));
 		e = fmaxf(e, s);
 	}
-	return e;
+	return fmaxf(e, vf_garland_extent(&p->garland));
 }
 
 void vf_params_edge_widths(const struct vf_params *p, float out[4])
@@ -365,6 +434,9 @@ void vf_params_outer_extents(const struct vf_params *p, float out[4])
 		for (int i = 0; i < 4; i++)
 			out[i] = fmaxf(out[i], s[i]);
 	}
+	const float garland = vf_garland_extent(&p->garland);
+	for (int i = 0; i < 4; i++)
+		out[i] = fmaxf(out[i], garland);
 }
 
 bool vf_params_has_outer(const struct vf_params *p)
@@ -388,7 +460,8 @@ bool vf_params_is_noop(const struct vf_params *p)
 	float e[4];
 	vf_params_edge_widths(p, e);
 	bool faded = p->edge_on && (e[0] > 0.0f || e[1] > 0.0f || e[2] > 0.0f || e[3] > 0.0f);
-	return !corners && !content && !cropped && !faded && !vf_params_needs_full(p);
+	return !corners && !content && !cropped && !faded && !vf_params_needs_full(p) &&
+	       vf_garland_extent(&p->garland) == 0.0f;
 }
 
 float vf_pad_source_px(float extent_canvas, float sx, float sy)
@@ -401,6 +474,7 @@ float vf_pad_source_px(float extent_canvas, float sx, float sy)
 
 void vf_params_strip_outer(struct vf_params *p)
 {
+	p->garland.on = false;
 	p->outer.width = 0.0f;
 	if (p->shadow_type == VF_SHADOW_OUTER)
 		p->shadow_on = false;

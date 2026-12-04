@@ -25,8 +25,8 @@ size_t vf_registry_get(obs_source_t *source, const struct vf_reg_copy **out);
 /* Whether the copy is on screen in its scene: the item, and the group holding it, visible (vf_copy_shown). */
 bool vf_reg_copy_shown(const struct vf_reg_copy *c);
 
-/* Any thread (the tick runs outside the graphics context): whether the source has shown copies in scenes a and b. */
-void vf_registry_in_scenes(obs_source_t *source, const char *a, const char *b, bool *in_a, bool *in_b);
+/* Any thread: shown copies in scenes a and b, and optionally any copy in b (including hidden copies). */
+void vf_registry_in_scenes(obs_source_t *source, const char *a, const char *b, bool *in_a, bool *in_b, bool *has_b);
 
 /* Any thread: copies the unique scene uuids containing the source into out (at most max). */
 size_t vf_registry_scene_uuids(obs_source_t *source, char (*out)[VF_UUID_LEN], size_t max);

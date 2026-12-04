@@ -10,6 +10,8 @@ Two plugins for OBS Studio. Each one has its own releases.
 
 A filter that rounds the corners of a source and adds a border, a shadow, a backing, crop, zoom and a fade into the scene at the edges. Each scene can have its own look, and when you switch scenes with [Move](https://obsproject.com/forum/resources/move.913/), Fade or Cut the filter animates from one look to the other.
 
+Turn on **Holiday String Lights** to wrap the frame in a wavy wire with bulbs pointing inward and outward. Adjust the density, bulb size, spread, colors, glow, twinkle frequency and fade speed for each scene.
+
 Sizes are in canvas pixels. A 3 px border stays 3 px whether the camera fills the screen or sits small in a corner.
 
 The outer border and shadow go past the edge of the source. For items that appear or disappear in Move, pick the Fade for Ultimate Frame transition that comes with the plugin: the plain Fade cuts them off.

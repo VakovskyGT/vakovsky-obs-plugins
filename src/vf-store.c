@@ -156,6 +156,50 @@ static const char *const crop_keys[4] = {"crop_l", "crop_t", "crop_r", "crop_b"}
 
 static const char *const edge_keys[4] = {"ed_l", "ed_t", "ed_r", "ed_b"};
 
+static const char *const bulb_keys[VF_GARLAND_COLORS] = {"garland_color_1", "garland_color_2", "garland_color_3",
+							 "garland_color_4"};
+
+static float bounded(obs_data_t *d, const char *key, float min, float max)
+{
+	return fminf(max, fmaxf(min, (float)obs_data_get_double(d, key)));
+}
+
+static void garland_read(obs_data_t *d, struct vf_garland *g)
+{
+	g->on = obs_data_get_bool(d, "garland_on");
+	g->density = bounded(d, "garland_density", VF_GARLAND_MIN_PERCENT, VF_GARLAND_MAX_PERCENT) / 100.0f;
+	g->size = bounded(d, "garland_size", VF_GARLAND_MIN_PERCENT, VF_GARLAND_MAX_PERCENT) / 100.0f;
+	g->spread = bounded(d, "garland_wave", 0, VF_GARLAND_MAX_SPREAD);
+	g->wire_width = bounded(d, "garland_wire_width", 0, 12);
+	g->opacity = 1.0f;
+	g->glow = bounded(d, "garland_glow", 0, 100) / 100.0f;
+	g->twinkle = bounded(d, "garland_twinkle", 0, 100) / 100.0f;
+	g->twinkle_frequency =
+		bounded(d, "garland_twinkle_frequency", VF_GARLAND_MIN_PERCENT, VF_GARLAND_MAX_TWINKLE_PERCENT) /
+		100.0f;
+	g->twinkle_speed =
+		bounded(d, "garland_twinkle_speed", VF_GARLAND_MIN_PERCENT, VF_GARLAND_MAX_TWINKLE_PERCENT) / 100.0f;
+	g->wire = color_from_int(obs_data_get_int(d, "garland_wire_color"));
+	for (int i = 0; i < VF_GARLAND_COLORS; i++)
+		g->bulbs[i] = color_from_int(obs_data_get_int(d, bulb_keys[i]));
+}
+
+static void garland_write(const struct writer *w, obs_data_t *d, const struct vf_garland *g)
+{
+	w->boolean(d, "garland_on", g->on);
+	w->num(d, "garland_density", g->density * 100.0);
+	w->num(d, "garland_size", g->size * 100.0);
+	w->num(d, "garland_wave", g->spread);
+	w->num(d, "garland_wire_width", g->wire_width);
+	w->num(d, "garland_glow", g->glow * 100.0);
+	w->num(d, "garland_twinkle", g->twinkle * 100.0);
+	w->num(d, "garland_twinkle_frequency", g->twinkle_frequency * 100.0);
+	w->num(d, "garland_twinkle_speed", g->twinkle_speed * 100.0);
+	w->integer(d, "garland_wire_color", color_to_int(g->wire));
+	for (int i = 0; i < VF_GARLAND_COLORS; i++)
+		w->integer(d, bulb_keys[i], color_to_int(g->bulbs[i]));
+}
+
 void vf_params_from_data(obs_data_t *d, struct vf_params *p)
 {
 	p->corners_on = obs_data_get_bool(d, "co_on");
@@ -192,6 +236,7 @@ void vf_params_from_data(obs_data_t *d, struct vf_params *p)
 	p->edge = (float)obs_data_get_double(d, "ed_w");
 	for (int i = 0; i < 4; i++)
 		p->edge_side[i] = (float)obs_data_get_double(d, edge_keys[i]);
+	garland_read(d, &p->garland);
 }
 
 static void params_write(const struct writer *w, const struct vf_params *p, obs_data_t *d)
@@ -225,6 +270,7 @@ static void params_write(const struct writer *w, const struct vf_params *p, obs_
 	w->num(d, "ed_w", p->edge);
 	for (int i = 0; i < 4; i++)
 		w->num(d, edge_keys[i], p->edge_side[i]);
+	garland_write(w, d, &p->garland);
 }
 
 void vf_params_to_data(const struct vf_params *p, obs_data_t *d)
@@ -257,11 +303,32 @@ void vf_store_set_defaults(obs_data_t *settings)
 	obs_data_set_default_int(settings, "anim_ms", 400);
 }
 
+static void set_garland_percent(obs_data_t *dst, const char *key, double percent)
+{
+	obs_data_set_double(dst, key, fmin(VF_GARLAND_MAX_PERCENT, fmax(VF_GARLAND_MIN_PERCENT, percent)));
+}
+
+/* Translate each preview-build layer before parsing it over its inherited defaults. */
+static void apply_legacy_garland(obs_data_t *dst, obs_data_t *layer)
+{
+	if (!obs_data_has_user_value(layer, "garland_density") && obs_data_has_user_value(layer, "garland_count"))
+		set_garland_percent(dst, "garland_density", obs_data_get_double(layer, "garland_count") * 100.0 / 32.0);
+	if (obs_data_has_user_value(layer, "garland_size"))
+		return;
+	if (obs_data_has_user_value(layer, "garland_length"))
+		set_garland_percent(dst, "garland_size",
+				    obs_data_get_double(layer, "garland_length") * 100.0 / VF_GARLAND_BULB_LENGTH);
+	else if (obs_data_has_user_value(layer, "garland_width"))
+		set_garland_percent(dst, "garland_size",
+				    obs_data_get_double(layer, "garland_width") * 100.0 / VF_GARLAND_BULB_WIDTH);
+}
+
 /* An old layer's backing, from the outer border as it is after that layer: an old scene profile over a new default
  * profile keeps its own backing instead of inheriting the default's "bk_on". */
 static void apply_layer(obs_data_t *tmp, obs_data_t *layer)
 {
 	obs_data_apply(tmp, layer);
+	apply_legacy_garland(tmp, layer);
 	if (!old_backing(layer))
 		return;
 	struct vf_params p;
@@ -312,6 +379,7 @@ static void migrate_backing(obs_data_t *prof, obs_data_t *def_obj, obs_data_t *s
 
 void vf_store_migrate(obs_data_t *settings)
 {
+	apply_legacy_garland(settings, settings);
 	if (!obs_data_has_user_value(settings, "anim_on") && obs_data_has_user_value(settings, "anim_mode"))
 		obs_data_set_bool(settings, "anim_on", anim_on_of(settings));
 
@@ -440,6 +508,7 @@ void vf_store_save_edit(obs_data_t *settings)
 
 void vf_store_save_edit_to(obs_data_t *settings, const char *key)
 {
+	apply_legacy_garland(settings, settings);
 	struct vf_params p;
 	vf_params_from_data(settings, &p);
 	obs_data_t *prof = obs_data_create();
@@ -469,6 +538,7 @@ static char *params_json(const struct vf_params *p)
 
 bool vf_store_save_edit_if_changed(obs_data_t *settings, const char *key)
 {
+	apply_legacy_garland(settings, settings);
 	obs_data_t *def_obj = obs_data_get_obj(settings, "default");
 	obs_data_t *scenes = key && *key ? obs_data_get_obj(settings, "scenes") : NULL;
 	obs_data_t *scene_obj = scenes ? obs_data_get_obj(scenes, key) : NULL;

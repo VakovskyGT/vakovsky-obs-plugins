@@ -45,6 +45,17 @@ uniform float2 zoom_off;  // canvas px
 uniform float4 edge_w;    // fade to transparency per side: L, T, R, B, canvas px (0 = none)
 uniform float4 edge_ext;  // how far the outer effects reach past each side: L, T, R, B, canvas px
 
+uniform float4 garland_arcs;   // clockwise distances to the corner arc starts, TL through BL
+uniform float4 garland_shape;  // bulb length, bulb width, amplitude and wire thickness, canvas px
+uniform float4 garland_style;  // opacity, glow, twinkle, number of bulbs
+uniform float4 garland_path;   // perimeter, maximum distance from the edge, clock fraction, clock period in seconds
+uniform float2 garland_timing; // relative frequency and ramp speed
+uniform float4 garland_wire;
+uniform float4 garland_c0;
+uniform float4 garland_c1;
+uniform float4 garland_c2;
+uniform float4 garland_c3;
+
 sampler_state textureSampler {
 	Filter    = Linear;
 	AddressU  = Clamp;
@@ -107,7 +118,190 @@ float edge_mask(float2 pc, float2 hs)
 	       edge_ramp(hs.x + edge_ext.z - pc.x, edge_w.z) * edge_ramp(hs.y + edge_ext.w - pc.y, edge_w.w);
 }
 
-float4 frame_color(VertData v_in, float full)
+float2 clockwise(float2 dir)
+{
+	return float2(-dir.y, dir.x);
+}
+
+// The incoming normal, outgoing tangent and arc start agree on both sides of each quadrant seam.
+float garland_distance(float2 pc, float2 hs)
+{
+	float r = corner_radius(pc, hs);
+	float2 q = abs(pc) - hs + r;
+	float2 axes;
+	float start;
+	if (pc.y < 0.0) {
+		axes = pc.x < 0.0 ? q.xy : q.yx;
+		start = pc.x < 0.0 ? garland_arcs.x : garland_arcs.y;
+	} else {
+		axes = pc.x < 0.0 ? q.yx : q.xy;
+		start = pc.x < 0.0 ? garland_arcs.w : garland_arcs.z;
+	}
+	if (axes.x < 0.0 && axes.y < 0.0) {
+		// Blend the two side projections near the inside corner bisector.
+		float side = smoothstep(0.4, 0.6, axes.y / (axes.x + axes.y));
+		return start + lerp(1.570796327 * r - axes.x, axes.y, side);
+	}
+	if (axes.y < 0.0)
+		return start + axes.y;
+	if (axes.x < 0.0)
+		return start + 1.570796327 * r - axes.x;
+	return start + r * atan2(axes.y, max(axes.x, 0.00001));
+}
+
+float2 garland_point(float at, float2 hs, out float2 normal)
+{
+	float2 incoming;
+	float2 signs;
+	float start;
+	if (at < garland_arcs.y) {
+		incoming = float2(-1.0, 0.0);
+		signs = float2(-1.0, -1.0);
+		start = 0.0;
+	} else if (at < garland_arcs.z) {
+		incoming = float2(0.0, -1.0);
+		signs = float2(1.0, -1.0);
+		start = garland_arcs.y;
+	} else if (at < garland_arcs.w) {
+		incoming = float2(1.0, 0.0);
+		signs = float2(1.0, 1.0);
+		start = garland_arcs.z;
+	} else {
+		incoming = float2(0.0, 1.0);
+		signs = float2(-1.0, 1.0);
+		start = garland_arcs.w;
+	}
+	float r = corner_radius(signs, hs);
+	float delta = at - start;
+	float arc = r * 1.570796327;
+	float angle = delta < arc ? delta / max(r, 0.00001) : 1.570796327;
+	normal = incoming * cos(angle) + clockwise(incoming) * sin(angle);
+	return signs * (hs - r) + normal * r + clockwise(normal) * max(delta - arc, 0.0);
+}
+
+float garland_random(float key)
+{
+	float value = sin(key) * 43758.5453;
+	return value - floor(value);
+}
+
+float garland_light_at_rate(float seed, float offset, float rate)
+{
+	float elapsed = garland_path.z * rate + offset;
+	float interval = floor(elapsed);
+	float current = interval - rate * floor(interval / rate);
+	float next = current + 1.0;
+	next -= rate * step(rate, next);
+	float from = garland_random(seed + current * 9.371);
+	float to = garland_random(seed + next * 9.371);
+	// The ramp duration is set in seconds. As the interval gets too short, the hold shrinks smoothly to zero.
+	float ramp = (0.8 / garland_timing.y) * rate / garland_path.w;
+	ramp *= rsqrt(1.0 + ramp * ramp);
+	return lerp(from, to, smoothstep(0.0, ramp, elapsed - interval));
+}
+
+float garland_light(float serial)
+{
+	if (garland_style.z <= 0.0)
+		return 1.0;
+	// Each bulb has its own random rate and offset. A whole number of steps keeps the clock wrap seamless.
+	float seed = serial * 1.618034 + 0.457;
+	float base_rate = 36.0 + floor(57.0 * garland_random(seed + 9.17));
+	float requested = base_rate * garland_timing.x;
+	float rate = floor(requested);
+	float offset = garland_random(seed);
+	float level = garland_light_at_rate(seed, offset, rate);
+	float blend = requested - rate;
+	if (blend > 0.0)
+		level = lerp(level, garland_light_at_rate(seed, offset, rate + 1.0), blend);
+	return lerp(1.0, lerp(0.12, 1.0, level), garland_style.z);
+}
+
+float4 garland_bulb(float2 pc, float2 hs, float pitch, float count, float at)
+{
+	float serial = at - floor(at / count) * count;
+	float group = floor(serial / 4.0);
+	float lane = serial - group * 4.0;
+	float side = lane == 0.0 || lane == 2.0 ? 1.0 : -1.0;
+	// Swap adjacent colors in alternate groups so each color can face either way.
+	float palette = lane + (group - 2.0 * floor(group * 0.5)) * side;
+	float2 normal;
+	float2 origin = garland_point(serial * pitch, hs, normal);
+	float2 aim = normalize(side * normal + (lane < 2.0 ? 0.24 : -0.24) * clockwise(normal));
+	float2 offset = pc - (origin + side * garland_shape.z * normal);
+	float2 lens = float2(dot(offset, clockwise(aim)), dot(offset, aim));
+	float bulb_len = garland_shape.x;
+	float bulb_w = garland_shape.y;
+	float halo_width = bulb_w * garland_style.y;
+	if (abs(lens.x) > bulb_w * 0.525 + halo_width + 1.0 ||
+	    lens.y < min(-1.5, bulb_len * 0.18 - halo_width) || lens.y > bulb_len + halo_width + 1.0)
+		return float4(0.0, 0.0, 0.0, 0.0);
+
+	// Glass tapers towards the tip, with a bright reflection and a coloured halo behind it.
+	float taper = lerp(1.05, 0.70, saturate(lens.y / bulb_len));
+	float2 lens_axes = float2(bulb_w * 0.5 * taper, bulb_len * 0.41);
+	float2 lens_centered = lens - float2(0.0, bulb_len * 0.59);
+	float2 oval = lens_centered / lens_axes;
+	float oval_r = length(oval);
+	float glass_d = (oval_r - 1.0) * oval_r / max(length(oval / lens_axes), 0.00001);
+	if (oval_r < 0.00001)
+		glass_d = -min(lens_axes.x, lens_axes.y);
+	float glass = saturate(0.5 - glass_d);
+	float shine = 1.0 - smoothstep(0.0, 1.0, length((oval - float2(-0.31, 0.20)) * float2(4.0, 2.4)));
+	float4 tint = palette < 2.0 ? (palette < 1.0 ? garland_c0 : garland_c1)
+				     : (palette < 3.0 ? garland_c2 : garland_c3);
+	float light = garland_light(serial);
+	float halo_r = length(lens_centered / (lens_axes + halo_width));
+	float glow = 1.0 - smoothstep(0.55, 1.0, halo_r);
+	float4 result = premul(float4(tint.rgb, tint.a * glow * garland_style.y * light * 0.38));
+
+	float socket_d = max(abs(lens.x) - bulb_w * 0.29, max(-1.0 - lens.y, lens.y - bulb_len * 0.28));
+	float socket = saturate(0.5 - socket_d);
+	result = over(premul(float4(garland_wire.rgb * 0.7, garland_wire.a * socket)), result);
+	float3 glass_rgb = lerp(tint.rgb * light, float3(1.0, 1.0, 1.0), shine * 0.75 * light);
+	return over(premul(float4(glass_rgb, tint.a * glass)), result);
+}
+
+float4 garland_layout(float2 pc, float2 hs, float d, float dist, float count)
+{
+	float pitch = garland_path.x / count;
+	float station = dist / pitch;
+	float phase = station * 3.141592654;
+	float wave = garland_shape.z;
+	float slope = wave * 3.141592654 / pitch * sin(phase);
+	float wire_d = abs(d - wave * cos(phase)) * rsqrt(1.0 + slope * slope);
+	float wire_a = saturate(0.5 + garland_shape.w * 0.5 - wire_d);
+	float4 result = premul(float4(garland_wire.rgb, garland_wire.a * wire_a * saturate(garland_shape.w)));
+
+	// Neighbouring bulbs overlap. The far candidates reach zero before leaving the window.
+	float first = floor(station) - 1.0;
+	for (int i = 0; i < 4; i++) {
+		float at = first + float(i);
+		float weight = 1.0 - smoothstep(0.75, 2.0, abs(station - at));
+		if (weight > 0.0)
+			result = over(garland_bulb(pc, hs, pitch, count, at) * weight, result);
+	}
+	return result;
+}
+
+float4 garland_color(float2 pc, float2 hs, float d)
+{
+	float dist = garland_distance(pc, hs);
+	// A count change blends between closed loops, so neither the wire nor the palette has a seam.
+	float groups = garland_style.w * 0.25;
+	float lower = floor(groups);
+	float count = lower * 4.0;
+	// Blend only near the midpoint so most settings draw one distinct string of lights.
+	float blend = smoothstep(0.40, 0.60, groups - lower);
+	if (blend >= 1.0)
+		return garland_layout(pc, hs, d, dist, count + 4.0) * garland_style.x;
+	float4 layer = garland_layout(pc, hs, d, dist, count);
+	if (blend > 0.0)
+		layer = lerp(layer, garland_layout(pc, hs, d, dist, count + 4.0), blend);
+	return layer * garland_style.x;
+}
+
+float4 frame_color(VertData v_in, float full, float garland)
 {
 	float2 p      = v_in.uv * (size + 2.0 * pad) - pad;
 	float2 center = (rect.xy + rect.zw) * 0.5;
@@ -154,6 +348,8 @@ float4 frame_color(VertData v_in, float full)
 		acc = in_stack * inside + out_stack * (1.0 - inside);
 	}
 
+	if (garland > 0.5 && garland_path.x > 0.0 && abs(d) <= garland_path.y)
+		acc = over(garland_color(pc, hs, d), acc);
 	acc *= edge_mask(pc, hs);
 
 	return float4(acc.rgb / max(acc.a, 0.0001), acc.a);
@@ -161,12 +357,12 @@ float4 frame_color(VertData v_in, float full)
 
 float4 PSBasic(VertData v_in) : TARGET
 {
-	return frame_color(v_in, 0.0);
+	return frame_color(v_in, 0.0, 0.0);
 }
 
 float4 PSFull(VertData v_in) : TARGET
 {
-	return frame_color(v_in, 1.0);
+	return frame_color(v_in, 1.0, 0.0);
 }
 
 technique Basic
@@ -184,5 +380,33 @@ technique Full
 	{
 		vertex_shader = VSDefault(v_in);
 		pixel_shader  = PSFull(v_in);
+	}
+}
+
+float4 PSGarland(VertData v_in) : TARGET
+{
+	return frame_color(v_in, 0.0, 1.0);
+}
+
+float4 PSFullGarland(VertData v_in) : TARGET
+{
+	return frame_color(v_in, 1.0, 1.0);
+}
+
+technique Garland
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSGarland(v_in);
+	}
+}
+
+technique FullGarland
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSFullGarland(v_in);
 	}
 }

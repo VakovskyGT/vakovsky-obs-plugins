@@ -22,6 +22,25 @@ struct vf_stroke {
 	float angle_deg;
 };
 
+enum {
+	VF_GARLAND_COLORS = 4,
+	VF_GARLAND_MIN_PERCENT = 10,
+	VF_GARLAND_MAX_PERCENT = 300,
+	VF_GARLAND_MAX_TWINKLE_PERCENT = 1000,
+	VF_GARLAND_MAX_SPREAD = 60,
+};
+#define VF_GARLAND_BULB_LENGTH 15.0f
+#define VF_GARLAND_BULB_WIDTH 9.0f
+
+struct vf_garland {
+	bool on;
+	float density, size;                    /* factors relative to the default */
+	float spread, wire_width;               /* canvas px */
+	float opacity, glow, twinkle;           /* 0..1; opacity only animates showing and hiding the garland */
+	float twinkle_frequency, twinkle_speed; /* factors relative to the default */
+	struct vf_color wire, bulbs[VF_GARLAND_COLORS];
+};
+
 struct vf_params {
 	/* each block can be switched off; vf_params_effective turns an off block into its zero state */
 	bool corners_on, inner_on, outer_on, crop_on, content_on;
@@ -41,6 +60,7 @@ struct vf_params {
 	bool edge_on, per_side;     /* fade to transparency at the edges */
 	float edge;                 /* shared fade width, canvas px */
 	float edge_side[4];         /* VF_CROP_L..VF_CROP_B, used when per_side */
+	struct vf_garland garland;
 };
 
 /* The blocks of the editor, as "apply to all scenes" copies them. */
@@ -52,7 +72,8 @@ enum vf_group {
 	VF_GROUP_SHADOW,
 	VF_GROUP_CONTENT,
 	VF_GROUP_EDGE,
-	VF_GROUP_BACKING
+	VF_GROUP_BACKING,
+	VF_GROUP_GARLAND
 };
 
 void vf_params_default(struct vf_params *p);
@@ -71,12 +92,16 @@ float vf_params_outer_extent(const struct vf_params *p);
 void vf_params_edge_widths(const struct vf_params *p, float out[4]);
 /* How far the outer effects reach past each side (VF_CROP_L..VF_CROP_B), canvas px: the edge fade starts there. */
 void vf_params_outer_extents(const struct vf_params *p, float out[4]);
+/* The clockwise distance to each corner's arc start; returns the total perimeter in canvas px. */
+float vf_garland_path(float half_w, float half_h, const float radii[4], float starts[4]);
+float vf_garland_count(float perimeter, float density);
+float vf_garland_extent(const struct vf_garland *g);
 bool vf_params_has_outer(const struct vf_params *p);
 bool vf_params_needs_full(const struct vf_params *p);
 bool vf_params_is_noop(const struct vf_params *p);
 /* Zero state of the blocks switched off (corners, strokes, backing, crop, zoom and offset); the flags stay. */
 void vf_params_effective(struct vf_params *p);
-/* Drops effects drawn beyond the source edge (outer stroke, outer shadow). */
+/* Drops effects drawn beyond the source edge (outer stroke, outer shadow, garland). */
 void vf_params_strip_outer(struct vf_params *p);
 /* Resolution factor (0.05..1) to capture the source at, from its on-canvas scale and the content zoom. */
 float vf_capture_scale(float sx, float sy, float zoom);

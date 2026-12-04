@@ -33,7 +33,7 @@ struct vf_select_out vf_select(const struct vf_select_in *in)
 	if (in->matched) {
 		out.kind = VF_SEL_SCENE;
 		out.scene = in->copy_scene;
-	} else if (in->source_in_program) {
+	} else if (in->source_in_program || in->program_has_copy) {
 		out.kind = VF_SEL_SCENE;
 		out.scene = in->program_scene;
 	}

@@ -159,10 +159,10 @@ static int scene_copy(const struct vf_reg_copy *rc, size_t n, const char *uuid)
 	return -1;
 }
 
-static bool has_scene(const struct vf_reg_copy *rc, size_t n, const char *uuid)
+static bool has_scene(const struct vf_reg_copy *rc, size_t n, const char *uuid, bool visible_only)
 {
 	for (size_t i = 0; uuid[0] && i < n; i++)
-		if (strcmp(rc[i].scene_uuid, uuid) == 0 && vf_reg_copy_shown(&rc[i]))
+		if (strcmp(rc[i].scene_uuid, uuid) == 0 && (!visible_only || vf_reg_copy_shown(&rc[i])))
 			return true;
 	return false;
 }
@@ -215,8 +215,8 @@ static void vf_video_tick(void *data, float seconds)
 	struct vf_anim_state as;
 	vf_anim_get(&as);
 	/* the UI thread may release the registry (collection change, exit) while this tick runs: read it locked */
-	bool in_from, in_program;
-	vf_registry_in_scenes(parent, as.from_uuid, as.program_uuid, &in_from, &in_program);
+	bool in_from, in_program, program_has_copy;
+	vf_registry_in_scenes(parent, as.from_uuid, as.program_uuid, &in_from, &in_program, &program_has_copy);
 
 	struct vf_params p;
 	pthread_mutex_lock(&f->lock);
@@ -230,6 +230,7 @@ static void vf_video_tick(void *data, float seconds)
 		.anim_to = as.program_uuid,
 		.anim_t = t,
 		.source_in_program = in_program,
+		.program_has_copy = program_has_copy,
 		.transition_active = transition_active(&as, os_gettime_ns()),
 	};
 	struct vf_select_out sel = vf_select_program(&in);
@@ -344,7 +345,7 @@ static void vf_video_render(void *data, gs_effect_t *unused)
 	struct vf_params p;
 	pthread_mutex_lock(&f->lock);
 	float t = anim_progress(&f->store, &as, os_gettime_ns());
-	if (t >= 0.0f && !has_scene(rc, n, as.from_uuid))
+	if (t >= 0.0f && !has_scene(rc, n, as.from_uuid, true))
 		t = -1.0f; /* the source was not in the previous scene: nothing to animate from */
 
 	struct vf_select_in in = {
@@ -355,7 +356,8 @@ static void vf_video_render(void *data, gs_effect_t *unused)
 		.anim_from = as.from_uuid,
 		.anim_to = as.program_uuid,
 		.anim_t = t,
-		.source_in_program = has_scene(rc, n, as.program_uuid),
+		.source_in_program = has_scene(rc, n, as.program_uuid, true),
+		.program_has_copy = has_scene(rc, n, as.program_uuid, false),
 		.transition_active = transition_active(&as, os_gettime_ns()),
 	};
 	struct vf_select_out sel = vf_select(&in);
@@ -445,6 +447,16 @@ static void stroke_visibility(obs_properties_t *props, obs_data_t *settings, con
 	obs_property_set_visible(obs_properties_get(props, k), on && linear);
 }
 
+static const char *const garland_colors[VF_GARLAND_COLORS][2] = {{"garland_color_1", "Garland.Color1"},
+								 {"garland_color_2", "Garland.Color2"},
+								 {"garland_color_3", "Garland.Color3"},
+								 {"garland_color_4", "Garland.Color4"}};
+static const char *const garland_fields[] = {
+	"garland_density",       "garland_size", "garland_wave",    "garland_wire_width",
+	"garland_wire_color",    "garland_glow", "garland_twinkle", "garland_twinkle_frequency",
+	"garland_twinkle_speed",
+};
+
 /* A switched-off block shows only its checkbox and its "apply to all scenes" button (which copies the switch too). */
 static bool blocks_changed(obs_properties_t *props, obs_property_t *prop, obs_data_t *settings)
 {
@@ -473,6 +485,12 @@ static bool blocks_changed(obs_properties_t *props, obs_property_t *prop, obs_da
 	static const char *const edge_keys[4] = {"ed_l", "ed_t", "ed_r", "ed_b"};
 	for (int i = 0; i < 4; i++)
 		obs_property_set_visible(obs_properties_get(props, edge_keys[i]), edge && per_side);
+
+	bool garland = obs_data_get_bool(settings, "garland_on");
+	for (size_t i = 0; i < OBS_COUNTOF(garland_fields); i++)
+		obs_property_set_visible(obs_properties_get(props, garland_fields[i]), garland);
+	for (int i = 0; i < VF_GARLAND_COLORS; i++)
+		obs_property_set_visible(obs_properties_get(props, garland_colors[i][0]), garland);
 
 	bool content = obs_data_get_bool(settings, "ct_on");
 	static const char *const content_keys[3] = {"zoom", "cx", "cy"};
@@ -527,8 +545,8 @@ static obs_property_t *add_percent(obs_properties_t *g, const char *key, const c
 }
 
 /* "Apply to all scenes" buttons, one per block; shown with per-scene profiles only. */
-static const char *const apply_buttons[] = {"crop_apply", "corners_apply", "in_apply",   "out_apply",
-					    "bk_apply",   "sh_apply",      "edge_apply", "content_apply"};
+static const char *const apply_buttons[] = {"crop_apply", "corners_apply", "in_apply",      "out_apply",    "bk_apply",
+					    "sh_apply",   "edge_apply",    "content_apply", "garland_apply"};
 static void add_apply_button(obs_properties_t *g, const char *name, obs_property_clicked_t cb, struct vf_filter *f);
 
 /* A stroke block, or the backing (sized = false: a fill without width and softness). */
@@ -692,6 +710,13 @@ static bool apply_edge_clicked(obs_properties_t *props, obs_property_t *prop, vo
 	UNUSED_PARAMETER(prop);
 	UNUSED_PARAMETER(props);
 	return apply_group(data, VF_GROUP_EDGE);
+}
+
+static bool apply_garland_clicked(obs_properties_t *props, obs_property_t *prop, void *data)
+{
+	UNUSED_PARAMETER(props);
+	UNUSED_PARAMETER(prop);
+	return apply_group(data, VF_GROUP_GARLAND);
 }
 
 static void add_apply_button(obs_properties_t *g, const char *name, obs_property_clicked_t cb, struct vf_filter *f)
@@ -878,6 +903,29 @@ static void editor_closed(void *param)
 	bfree(t);
 }
 
+static void add_garland_group(obs_properties_t *props, struct vf_filter *f, bool on_scene)
+{
+	obs_properties_t *group = obs_properties_create();
+	add_block_switch(group, "garland_on", "Garland.On");
+	add_percent(group, "garland_density", "Garland.Density", VF_GARLAND_MIN_PERCENT, VF_GARLAND_MAX_PERCENT);
+	add_percent(group, "garland_size", "Garland.Size", VF_GARLAND_MIN_PERCENT, VF_GARLAND_MAX_PERCENT);
+	add_unit(group, "garland_wave", "Garland.Spread", 0, VF_GARLAND_MAX_SPREAD, " px", "Garland.SpreadTip");
+	add_px(group, "garland_wire_width", "Garland.WireWidth", 0, 12);
+	obs_properties_add_color_alpha(group, "garland_wire_color", obs_module_text("Garland.WireColor"));
+	for (int i = 0; i < VF_GARLAND_COLORS; i++)
+		obs_properties_add_color_alpha(group, garland_colors[i][0], obs_module_text(garland_colors[i][1]));
+	add_percent(group, "garland_glow", "Garland.Glow", 0, 100);
+	add_percent(group, "garland_twinkle", "Garland.Twinkle", 0, 100);
+	add_unit(group, "garland_twinkle_frequency", "Garland.TwinkleFrequency", VF_GARLAND_MIN_PERCENT,
+		 VF_GARLAND_MAX_TWINKLE_PERCENT, " %", "Garland.TwinkleFrequencyTip");
+	add_unit(group, "garland_twinkle_speed", "Garland.TwinkleSpeed", VF_GARLAND_MIN_PERCENT,
+		 VF_GARLAND_MAX_TWINKLE_PERCENT, " %", "Garland.TwinkleSpeedTip");
+	add_apply_button(group, "garland_apply", apply_garland_clicked, f);
+	obs_property_t *p =
+		obs_properties_add_group(props, "garland_group", obs_module_text("Garland"), OBS_GROUP_NORMAL, group);
+	obs_property_set_enabled(p, !on_scene);
+}
+
 static obs_properties_t *vf_get_properties(void *data)
 {
 	struct vf_filter *f = data;
@@ -971,6 +1019,7 @@ static obs_properties_t *vf_get_properties(void *data)
 	add_apply_button(content, "content_apply", apply_content_clicked, f);
 	obs_properties_add_group(props, "content_group", obs_module_text("Content"), OBS_GROUP_NORMAL, content);
 
+	add_garland_group(props, f, on_scene);
 	vf_add_about(props, "UltimateFrame");
 	return props;
 }

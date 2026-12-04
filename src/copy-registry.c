@@ -297,17 +297,22 @@ bool vf_reg_copy_shown(const struct vf_reg_copy *c)
 			     c->group && obs_sceneitem_visible(c->group));
 }
 
-void vf_registry_in_scenes(obs_source_t *source, const char *a, const char *b, bool *in_a, bool *in_b)
+void vf_registry_in_scenes(obs_source_t *source, const char *a, const char *b, bool *in_a, bool *in_b, bool *has_b)
 {
 	*in_a = *in_b = false;
+	if (has_b)
+		*has_b = false;
 	pthread_mutex_lock(&reg.mutex);
 	const struct reg_entry *e = find_entry(source);
 	for (size_t i = 0; e && i < e->count; i++) {
 		const struct vf_reg_copy *c = &reg.copies[e->first + i];
+		const bool is_b = b[0] && strcmp(c->scene_uuid, b) == 0;
+		if (has_b && is_b)
+			*has_b = true;
 		if (!vf_reg_copy_shown(c))
 			continue; /* hidden there: Move shows it appearing, nothing animates from that scene */
 		*in_a = *in_a || (a[0] && strcmp(c->scene_uuid, a) == 0);
-		*in_b = *in_b || (b[0] && strcmp(c->scene_uuid, b) == 0);
+		*in_b = *in_b || is_b;
 	}
 	pthread_mutex_unlock(&reg.mutex);
 }

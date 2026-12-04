@@ -457,7 +457,7 @@ static void vs_tick(void *data, float seconds)
 		struct size_entry to_found, from_found;
 		const struct size_entry *to = find_size(f, as.program_uuid, &to_found);
 		bool in_from, in_program;
-		vf_registry_in_scenes(parent, as.from_uuid, as.program_uuid, &in_from, &in_program);
+		vf_registry_in_scenes(parent, as.from_uuid, as.program_uuid, &in_from, &in_program, NULL);
 		const enum vf_size_switch kind =
 			vf_size_switch_kind(in_from, in_program, to != NULL, as.transition_ms, f->smooth);
 		const bool busy = f->animating || f->frozen || f->blackout ||
@@ -525,7 +525,7 @@ static void vs_tick(void *data, float seconds)
 	}
 	bool unused, in_program = false;
 	if (f->force && as.program_uuid[0])
-		vf_registry_in_scenes(parent, as.program_uuid, as.program_uuid, &unused, &in_program);
+		vf_registry_in_scenes(parent, as.program_uuid, as.program_uuid, &unused, &in_program, NULL);
 	/* waits until the program scene is known and holds the source (at load the registry fills in a few ticks);
 	 * a size kept for a scene the source has left is never applied */
 	if (f->force && in_program) {

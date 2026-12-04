@@ -41,20 +41,37 @@ enum vf_param_id {
 	P_BK_FILL,
 	P_EDGE_W,
 	P_EDGE_EXT,
+	P_G_ARCS,
+	P_G_SHAPE,
+	P_G_STYLE,
+	P_G_PATH,
+	P_G_TIMING,
+	P_G_WIRE,
+	P_G_C0,
+	P_G_C1,
+	P_G_C2,
+	P_G_C3,
 	P_COUNT
 };
 
 static const char *param_names[P_COUNT] = {
-	"image", "size",    "rect",    "px_scale", "radii",    "pad",      "in_w",     "in_soft",  "in_c0",
-	"in_c1", "in_dir",  "in_fill", "out_w",    "out_soft", "out_c0",   "out_c1",   "out_dir",  "out_fill",
-	"sh_on", "sh_type", "sh_col",  "sh_blur",  "sh_off",   "zoom",     "zoom_off", "src_size", "crop_box",
-	"bk_c0", "bk_c1",   "bk_dir",  "bk_fill",  "edge_w",   "edge_ext",
+	"image",        "size",           "rect",         "px_scale",     "radii",         "pad",
+	"in_w",         "in_soft",        "in_c0",        "in_c1",        "in_dir",        "in_fill",
+	"out_w",        "out_soft",       "out_c0",       "out_c1",       "out_dir",       "out_fill",
+	"sh_on",        "sh_type",        "sh_col",       "sh_blur",      "sh_off",        "zoom",
+	"zoom_off",     "src_size",       "crop_box",     "bk_c0",        "bk_c1",         "bk_dir",
+	"bk_fill",      "edge_w",         "edge_ext",     "garland_arcs", "garland_shape", "garland_style",
+	"garland_path", "garland_timing", "garland_wire", "garland_c0",   "garland_c1",    "garland_c2",
+	"garland_c3",
 };
+
+enum vf_technique { VF_TECH_BASIC, VF_TECH_FULL, VF_TECH_GARLAND, VF_TECH_FULL_GARLAND, VF_TECH_COUNT };
+static const char *const tech_names[VF_TECH_COUNT] = {"Basic", "Full", "Garland", "FullGarland"};
 
 struct vf_render {
 	gs_effect_t *effect;
 	gs_eparam_t *params[P_COUNT];
-	gs_technique_t *tech_basic, *tech_full;
+	gs_technique_t *techniques[VF_TECH_COUNT];
 
 	gs_texrender_t *capture;
 	enum gs_color_format capture_format;
@@ -78,8 +95,8 @@ struct vf_render *vf_render_create(void)
 	if (r->effect) {
 		for (int i = 0; i < P_COUNT; i++)
 			r->params[i] = gs_effect_get_param_by_name(r->effect, param_names[i]);
-		r->tech_basic = gs_effect_get_technique(r->effect, "Basic");
-		r->tech_full = gs_effect_get_technique(r->effect, "Full");
+		for (int i = 0; i < VF_TECH_COUNT; i++)
+			r->techniques[i] = gs_effect_get_technique(r->effect, tech_names[i]);
 	}
 	return r;
 }
@@ -154,8 +171,31 @@ struct vf_geom {
 	float clip_w, clip_h; /* OBS's clip of a texture-path item (the reported size), 0 = none */
 };
 
+static void set_garland(struct vf_render *r, const struct vf_garland *g, const float shape[4], const float radii[4],
+			float sx, float sy, float extent)
+{
+	const float hw = (shape[2] - shape[0]) * sx * 0.5f, hh = (shape[3] - shape[1]) * sy * 0.5f;
+	float arcs[4];
+	const float perimeter = hw > 0.0f && hh > 0.0f ? vf_garland_path(hw, hh, radii, arcs) : 0.0f;
+	/* All copies use the same video clock, including the preview and both sides of a transition. */
+	const uint64_t period_seconds = 64;
+	const uint64_t period = period_seconds * 1000000000ULL;
+	const float phase = (float)(obs_get_video_frame_time() % period) / (float)period;
+	set_vec4(r->params[P_G_PATH], perimeter, extent, phase, (float)period_seconds);
+	if (perimeter <= 0.0f)
+		return;
+	set_vec4(r->params[P_G_ARCS], arcs[VF_TL], arcs[VF_TR], arcs[VF_BR], arcs[VF_BL]);
+	set_vec4(r->params[P_G_SHAPE], VF_GARLAND_BULB_LENGTH * g->size, VF_GARLAND_BULB_WIDTH * g->size, g->spread,
+		 g->wire_width);
+	set_vec4(r->params[P_G_STYLE], g->opacity, g->glow, g->twinkle, vf_garland_count(perimeter, g->density));
+	set_vec2(r->params[P_G_TIMING], g->twinkle_frequency, g->twinkle_speed);
+	set_color(r->params[P_G_WIRE], g->wire, 1.0f);
+	for (int i = 0; i < VF_GARLAND_COLORS; i++)
+		set_color(r->params[P_G_C0 + i], g->bulbs[i], 1.0f);
+}
+
 static void set_uniforms(struct vf_render *r, const struct vf_geom *g, const struct vf_params *p, float sx, float sy,
-			 const int crop[4], float pad)
+			 const int crop[4], float pad, float garland_extent)
 {
 	float radii[4];
 	vf_params_radii(p, radii);
@@ -190,6 +230,8 @@ static void set_uniforms(struct vf_render *r, const struct vf_geom *g, const str
 	vf_params_outer_extents(p, ext);
 	set_vec4(r->params[P_EDGE_W], ew[VF_CROP_L], ew[VF_CROP_T], ew[VF_CROP_R], ew[VF_CROP_B]);
 	set_vec4(r->params[P_EDGE_EXT], ext[VF_CROP_L], ext[VF_CROP_T], ext[VF_CROP_R], ext[VF_CROP_B]);
+	if (garland_extent > 0.0f)
+		set_garland(r, &p->garland, shape, radii, sx, sy, garland_extent);
 }
 
 /* Renders the rest of the filter chain into our texture, at most once per video frame. */
@@ -253,7 +295,10 @@ void vf_render_draw(struct vf_render *r, obs_source_t *filter, uint32_t w, uint3
 
 	const enum gs_color_space preferred[] = {GS_CS_SRGB, GS_CS_SRGB_16F, GS_CS_709_EXTENDED};
 	const enum gs_color_space space = vf_render_color_space(filter, OBS_COUNTOF(preferred), preferred);
-	const char *tech_name = vf_params_needs_full(p) ? "Full" : "Basic";
+	const float garland_extent = vf_garland_extent(&p->garland);
+	const bool full = vf_params_needs_full(p);
+	const enum vf_technique tech_id = garland_extent > 0.0f ? (full ? VF_TECH_FULL_GARLAND : VF_TECH_GARLAND)
+								: (full ? VF_TECH_FULL : VF_TECH_BASIC);
 	const float pad = vf_pad_source_px(vf_params_outer_extent(p), sx, sy);
 
 	if (pad <= 0.0f) {
@@ -261,8 +306,8 @@ void vf_render_draw(struct vf_render *r, obs_source_t *filter, uint32_t w, uint3
 		if (!obs_source_process_filter_begin_with_color_space(filter, gs_get_format_from_space(space), space,
 								      OBS_NO_DIRECT_RENDERING))
 			return;
-		set_uniforms(r, &g, p, sx, sy, crop, 0.0f);
-		obs_source_process_filter_tech_end(filter, r->effect, g.qw, g.qh, tech_name);
+		set_uniforms(r, &g, p, sx, sy, crop, 0.0f, garland_extent);
+		obs_source_process_filter_tech_end(filter, r->effect, g.qw, g.qh, tech_names[tech_id]);
 		return;
 	}
 
@@ -273,7 +318,7 @@ void vf_render_draw(struct vf_render *r, obs_source_t *filter, uint32_t w, uint3
 	if (!tex)
 		return;
 
-	set_uniforms(r, &g, p, sx, sy, crop, pad);
+	set_uniforms(r, &g, p, sx, sy, crop, pad, garland_extent);
 
 	const bool prev_linear = gs_set_linear_srgb(true);
 	const bool prev_fb = gs_framebuffer_srgb_enabled();
@@ -283,7 +328,7 @@ void vf_render_draw(struct vf_render *r, obs_source_t *filter, uint32_t w, uint3
 	const uint32_t qw = g.qw + (uint32_t)(2.0f * pad), qh = g.qh + (uint32_t)(2.0f * pad);
 	gs_matrix_push();
 	gs_matrix_translate3f(-pad, -pad, 0.0f);
-	gs_technique_t *tech = vf_params_needs_full(p) ? r->tech_full : r->tech_basic;
+	gs_technique_t *tech = r->techniques[tech_id];
 	size_t passes = gs_technique_begin(tech);
 	for (size_t i = 0; i < passes; i++) {
 		gs_technique_begin_pass(tech, i);

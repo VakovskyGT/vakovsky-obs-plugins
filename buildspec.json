@@ -44,7 +44,7 @@
     "email": "vakovskygt@gmail.com",
     "plugins": {
         "ultimate-frame": {
-            "version": "0.1.0",
+            "version": "0.2.0",
             "displayName": "Ultimate Frame"
         },
         "browser-resize": {
