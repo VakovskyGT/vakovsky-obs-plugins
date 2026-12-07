@@ -12,6 +12,8 @@ A filter that rounds the corners of a source and adds a border, a shadow, a back
 
 Turn on **Holiday String Lights** to wrap the frame in a wavy wire with bulbs pointing inward and outward. Adjust the density, bulb size, spread, colors, glow, twinkle frequency and fade speed for each scene.
 
+On Windows, update to **Ultimate Frame 0.2.1** or later if a source disappears when you enable the filter in 0.2.0.
+
 Sizes are in canvas pixels. A 3 px border stays 3 px whether the camera fills the screen or sits small in a corner.
 
 The outer border and shadow go past the edge of the source. For items that appear or disappear in Move, pick the Fade for Ultimate Frame transition that comes with the plugin: the plain Fade cuts them off.

@@ -45,16 +45,18 @@ uniform float2 zoom_off;  // canvas px
 uniform float4 edge_w;    // fade to transparency per side: L, T, R, B, canvas px (0 = none)
 uniform float4 edge_ext;  // how far the outer effects reach past each side: L, T, R, B, canvas px
 
-uniform float4 garland_arcs;   // clockwise distances to the corner arc starts, TL through BL
-uniform float4 garland_shape;  // bulb length, bulb width, amplitude and wire thickness, canvas px
-uniform float4 garland_style;  // opacity, glow, twinkle, number of bulbs
-uniform float4 garland_path;   // perimeter, maximum distance from the edge, clock fraction, clock period in seconds
-uniform float2 garland_timing; // relative frequency and ramp speed
-uniform float4 garland_wire;
-uniform float4 garland_c0;
-uniform float4 garland_c1;
-uniform float4 garland_c2;
-uniform float4 garland_c3;
+// OBS's D3D11 backend can require these uniforms even in techniques with garland disabled.
+// A zero perimeter keeps the garland branch inactive when the layout is not set.
+uniform float4 garland_arcs = {0.0, 0.0, 0.0, 0.0};   // clockwise distances to the corner arc starts, TL through BL
+uniform float4 garland_shape = {0.0, 0.0, 0.0, 0.0};  // bulb length, bulb width, amplitude and wire thickness, canvas px
+uniform float4 garland_style = {0.0, 0.0, 0.0, 0.0};  // opacity, glow, twinkle, number of bulbs
+uniform float4 garland_path = {0.0, 0.0, 0.0, 0.0};   // perimeter, maximum distance from the edge, clock fraction, clock period in seconds
+uniform float2 garland_timing = {0.0, 0.0};           // relative frequency and ramp speed
+uniform float4 garland_wire = {0.0, 0.0, 0.0, 0.0};
+uniform float4 garland_c0 = {0.0, 0.0, 0.0, 0.0};
+uniform float4 garland_c1 = {0.0, 0.0, 0.0, 0.0};
+uniform float4 garland_c2 = {0.0, 0.0, 0.0, 0.0};
+uniform float4 garland_c3 = {0.0, 0.0, 0.0, 0.0};
 
 sampler_state textureSampler {
 	Filter    = Linear;
